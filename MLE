@@ -1,0 +1,146 @@
+import matplotlib
+matplotlib.use("Agg")                      # quitar esta línea para ver la ventana con plt.show()
+import numpy as np
+from numpy import sin, cos, log
+import matplotlib.pyplot as plt
+
+# -----------------------------------------------------
+# System parameters
+# -----------------------------------------------------
+mu = 1.0
+
+# -----------------------------------------------------
+# Initial conditions (rho, theta, phi, u, w, v)
+# -----------------------------------------------------
+x0 = [0.55, 1.1, 0.0, 0.0, -0.5, 2.0]
+t = 0.0
+
+# -----------------------------------------------------
+# Omega values
+# -----------------------------------------------------
+omega_min = 1.0
+omega_max = 4.45
+domega = 0.01
+omega_values = np.arange(omega_min, omega_max + domega/2, domega)
+n_orbits = len(omega_values)
+
+# -----------------------------------------------------
+# Method parameters
+# (el sistema es autónomo: no hay período T; se renormaliza cada bloque de tiempo)
+# -----------------------------------------------------
+dt = 0.004
+steps_per_block = 250                  # renormalización cada 250*dt = 1 unidad de tiempo
+block = steps_per_block*dt
+nTrans = 50                            # bloques de transitorio
+nLyap = 600                            # bloques para el MLE
+idx = [0, 1, 3, 4, 5]                  # componentes de eta en la norma (sin eta_phi)
+
+# -----------------------------------------------------
+# Initial state & unit tangent vector (eta = e_rho)
+# y tiene forma (12, n_orbits): 6 de la trayectoria + 6 del vector tangente
+# -----------------------------------------------------
+X = np.array(x0, float)[:, None]*np.ones((1, n_orbits))
+Eta = np.zeros((6, n_orbits)); Eta[0] = 1.0
+y = np.concatenate([X, Eta])
+benign = np.concatenate([np.array([0.5, 1.0, 0, 0, 0, 0])[:, None],
+                         np.array([1.0, 0, 0, 0, 0, 0])[:, None]])
+valid = np.ones(n_orbits, bool)
+
+# -----------------------------------------------------
+# Dynamics + variational equations
+# -----------------------------------------------------
+def dyn(t, y):
+    rho, th, ph, u, w, v = y[:6]
+    e1, e2, e3, e4, e5, e6 = y[6:]
+    s, c = sin(th), cos(th)
+    cot = c/s
+    om = omega_values
+    # trayectoria de referencia
+    du = (rho*(w**2 + s**2*v**2) - om*(mu - c) - 1/rho**2)/(1 + mu)
+    dw = -2*u*w/rho + s*c*v**2 - om*s/rho
+    dv = -2*v*(u/rho + w*cot)
+    # ecuaciones variacionales: eta' = J eta
+    J41 = (w**2 + s**2*v**2 + 2/rho**3)/(1 + mu)
+    J42 = (2*rho*s*c*v**2 - om*s)/(1 + mu)
+    J51 = (2*u*w + om*s)/rho**2
+    J52 = cos(2*th)*v**2 - om*c/rho
+    J61 = 2*u*v/rho**2
+    J62 = 2*v*w/s**2
+    de4 = J41*e1 + J42*e2 + 2*rho*w/(1 + mu)*e5 + 2*rho*s**2*v/(1 + mu)*e6
+    de5 = J51*e1 + J52*e2 - 2*w/rho*e4 - 2*u/rho*e5 + 2*s*c*v*e6
+    de6 = J61*e1 + J62*e2 - 2*v/rho*e4 - 2*v*cot*e5 - 2*(u/rho + w*cot)*e6
+    return np.array([u, w, v, du, dw, dv, e4, e5, e6, de4, de5, de6])
+
+# -----------------------------------------------------
+# Fourth-order Runge-Kutta method
+# -----------------------------------------------------
+def rk4(f, t, y, h):
+    k1 = h*f(t, y)
+    k2 = h*f(t + h/2, y + k1/2)
+    k3 = h*f(t + h/2, y + k2/2)
+    k4 = h*f(t + h, y + k3)
+    return y + (k1 + 2*k2 + 2*k3 + k4)/6
+
+def bloque(y, t, valid):
+    """Integra un bloque de tiempo y descarta órbitas que salen del dominio físico."""
+    for step in range(steps_per_block):
+        y = rk4(dyn, t, y, dt)
+        t += dt
+        bad = (~np.isfinite(y).all(axis=0)) | (y[0] > 1.0) | (y[0] < 0.03) \
+              | (np.abs(sin(y[1])) < 0.03)
+        valid &= ~bad
+        y[:, bad] = benign
+    return y, t
+
+def renormalizar(y):
+    nr = np.sqrt((y[6:][idx]**2).sum(axis=0))
+    y[6:] = y[6:]/nr
+    return y, nr
+
+# -----------------------------------------------------
+# Integration: transient regime
+# -----------------------------------------------------
+for k in range(nTrans):
+    y, t = bloque(y, t, valid)
+    y, nr = renormalizar(y)
+
+# -----------------------------------------------------
+# Maximum Lyapunov exponent
+# -----------------------------------------------------
+sum_log = np.zeros(n_orbits)
+for k in range(nLyap):
+    y, t = bloque(y, t, valid)
+    y, nr = renormalizar(y)
+    sum_log += log(nr)
+
+# -----------------------------------------------------
+# Maximum Lyapunov exponent per unit time
+# -----------------------------------------------------
+lambda_max = sum_log/(nLyap*block)
+lambda_max[~valid] = np.nan
+imax = np.nanargmax(lambda_max)
+omega_at_max = omega_values[imax]
+lambda_at_max = lambda_max[imax]
+print(f"Maximum point = ({omega_at_max:.6f}, {lambda_at_max:.6f})")
+print(f"Órbitas válidas: {valid.sum()} de {n_orbits}")
+
+fig, ax = plt.subplots(figsize=(8, 6))
+ax.plot(omega_values, lambda_max, linewidth=0.8, color='blue')
+ax.axhline(y=0, linewidth=0.5, color='black')
+ax.set_xlabel(r'$\omega$', fontsize=16)
+ax.set_ylabel(r'$\lambda_{\max}$', fontsize=16)
+ax.tick_params(axis='both', labelsize=12)
+ax.text(0.03, 0.97, rf'$\mu = {mu:g}$', transform=ax.transAxes,
+        ha='left', va='top', fontsize=14)
+ax.text(0.97, 0.97, rf'$\omega = {omega_at_max:.2f}$', transform=ax.transAxes,
+        ha='right', va='top', fontsize=14)
+ax.set_xlim(omega_values[0], omega_values[-1])
+ax.set_box_aspect(0.65)
+plt.tight_layout()
+
+# -----------------------------------------------------
+# Save figure
+# -----------------------------------------------------
+plt.savefig('Lya.pdf', format='pdf', bbox_inches='tight', dpi=800)
+plt.savefig('Lya.png', format='png', bbox_inches='tight', dpi=200)
+np.save('lambda_vs_omega.npy', np.array([omega_values, lambda_max]))
